@@ -738,3 +738,164 @@ test('GET /event returns untruncated text for one seq', async () => {
   await routes[0].handler({ method: 'GET', url: '/dsh-flow/api/event?session=s2&seq=0', headers: {}, on: () => {} }, res2)
   assert.equal(res2.status, 404)
 })
+
+// ── 宿主：DSH 0.3 鉴权契约（auth:'required' + owner peer，旧宿主回退）──────
+
+function makeAuthHost(options = {}) {
+  const session = { id: 's1', header: { cwd: '/tmp' }, events: SAMPLE }
+  const routes = []
+  const authCalls = { requestRejection: 0, admit: 0 }
+  let connection
+  if (Object.prototype.hasOwnProperty.call(options, 'connection')) {
+    connection = options.connection
+  } else if (options.mode === 'new') {
+    // 新宿主 fixture 显式挂上旧 API 探针：新宿主路径绝不能调用它们。
+    connection = {
+      requestRejection: () => { authCalls.requestRejection += 1; return 403 },
+      admit: () => { authCalls.admit += 1; return { rejection: 403 } },
+    }
+  } else {
+    connection = {
+      requestRejection: () => {
+        authCalls.requestRejection += 1
+        return options.rejection
+      },
+    }
+  }
+  const ctx = {
+    sessions: { get: (id) => (id === 's1' ? session : undefined), list: () => [session] },
+    webServer: { register: (route) => { routes.push(route); return () => {} } },
+    on: () => () => {},
+    effect: (fn) => fn(),
+    logger: { warn: () => {} },
+  }
+  if (connection !== undefined) ctx.connection = connection
+  host.apply(ctx)
+  assert.equal(routes.length, 1)
+  return { route: routes[0], ctx, getAuthCalls: () => ({ ...authCalls }) }
+}
+
+const ownerPeer = () => ({ principal: { kind: 'owner' }, signal: new AbortController().signal })
+
+function assertJsonAuthError(res, status, pattern) {
+  assert.equal(res.status, status)
+  assert.match(res.headers['content-type'] || '', /^application\/json/)
+  assert.match(res.headers['cache-control'] || '', /no-store/)
+  assert.notEqual(res.body, '', '拒绝响应必须是非空 JSON')
+  const body = JSON.parse(res.body)
+  assert.equal(typeof body.error, 'string')
+  assert.ok(body.error.length > 0)
+  if (pattern) assert.match(body.error, pattern)
+}
+
+test('鉴权契约：路由声明 auth required，新宿主 owner peer 放行且不触碰旧 connection API', async () => {
+  const env = makeAuthHost({ mode: 'new' })
+  assert.equal(env.route.auth, 'required')
+  assert.equal(env.route.kind, 'prefix')
+
+  const res = mockRes()
+  await env.route.handler(
+    { method: 'GET', url: '/dsh-flow/api/flow?session=s1', headers: {}, on: () => {} },
+    res,
+    ownerPeer(),
+  )
+  assert.equal(res.status, 200)
+  assert.equal(JSON.parse(res.body).events.length, 7)
+  assert.deepEqual(env.getAuthCalls(), { requestRejection: 0, admit: 0 })
+})
+
+test('鉴权契约：新宿主缺失/非 owner/已中止 peer 返回非空 JSON 403/401', async () => {
+  const env = makeAuthHost({ mode: 'new' })
+  const cases = [
+    { peer: undefined, status: 403, pattern: /peer/i },
+    { peer: null, status: 403, pattern: /peer/i },
+    { peer: {}, status: 403, pattern: /owner/i },
+    { peer: { principal: { kind: 'user' } }, status: 403, pattern: /owner/i },
+    { peer: { principal: { kind: 'owner' }, signal: AbortSignal.abort() }, status: 401, pattern: /unauthorized/i },
+  ]
+  for (const item of cases) {
+    const res = mockRes()
+    await env.route.handler(
+      { method: 'GET', url: '/dsh-flow/api/flow?session=s1', headers: {}, on: () => {} },
+      res,
+      item.peer,
+    )
+    assertJsonAuthError(res, item.status, item.pattern)
+  }
+  assert.deepEqual(env.getAuthCalls(), { requestRejection: 0, admit: 0 })
+})
+
+test('鉴权契约：新宿主下 connection getter 抛错也不影响 owner peer，不泄露旧 API', async () => {
+  const env = makeAuthHost({ mode: 'new' })
+  Object.defineProperty(env.ctx, 'connection', {
+    configurable: true,
+    get() { throw new Error('connection getter exploded') },
+  })
+  const res = mockRes()
+  await env.route.handler(
+    { method: 'GET', url: '/dsh-flow/api/flow?session=s1', headers: {}, on: () => {} },
+    res,
+    ownerPeer(),
+  )
+  assert.equal(res.status, 200)
+})
+
+test('鉴权契约：旧宿主 requestRejection 状态码保留且拒绝返回非空 JSON', async () => {
+  for (const status of [401, 403, 503]) {
+    const env = makeAuthHost({ rejection: status })
+    const res = mockRes()
+    await env.route.handler({ method: 'GET', url: '/dsh-flow/api/flow?session=s1', headers: {}, on: () => {} }, res)
+    assertJsonAuthError(res, status, status === 401 ? /unauthorized/i : status === 503 ? /unavailable/i : /forbidden/i)
+    assert.deepEqual(env.getAuthCalls(), { requestRejection: 1, admit: 0 })
+  }
+  const allowed = makeAuthHost({ rejection: undefined })
+  const ok = mockRes()
+  await allowed.route.handler({ method: 'GET', url: '/dsh-flow/api/flow?session=s1', headers: {}, on: () => {} }, ok)
+  assert.equal(ok.status, 200)
+  assert.deepEqual(allowed.getAuthCalls(), { requestRejection: 1, admit: 0 })
+})
+
+test('鉴权契约：旧宿主 connection 缺失/无鉴权 API 放行，仅 admit 或抛错 fail-closed 403 JSON', async () => {
+  for (const connection of [undefined, null, {}, { requestRejection: 'not-a-function' }]) {
+    const env = makeAuthHost({ connection })
+    const res = mockRes()
+    await env.route.handler({ method: 'GET', url: '/dsh-flow/api/flow?session=s1', headers: {}, on: () => {} }, res)
+    assert.equal(res.status, 200)
+  }
+  const admitOnly = makeAuthHost({ connection: { admit: () => ({ rejection: 403 }) } })
+  assertJsonAuthError(
+    await (async () => {
+      const res = mockRes()
+      await admitOnly.route.handler({ method: 'GET', url: '/dsh-flow/api/flow?session=s1', headers: {}, on: () => {} }, res)
+      return res
+    })(),
+    403,
+    /peer/i,
+  )
+  const throwingCall = makeAuthHost({
+    connection: { requestRejection: () => { throw new Error('trust service exploded') } },
+  })
+  assertJsonAuthError(
+    await (async () => {
+      const res = mockRes()
+      await throwingCall.route.handler({ method: 'GET', url: '/dsh-flow/api/flow?session=s1', headers: {}, on: () => {} }, res)
+      return res
+    })(),
+    403,
+    /trust check failed/i,
+  )
+  const throwingGetter = makeAuthHost()
+  Object.defineProperty(throwingGetter.ctx, 'connection', {
+    configurable: true,
+    get() { throw new Error('connection getter exploded') },
+  })
+  assertJsonAuthError(
+    await (async () => {
+      const res = mockRes()
+      await throwingGetter.route.handler({ method: 'GET', url: '/dsh-flow/api/flow?session=s1', headers: {}, on: () => {} }, res)
+      return res
+    })(),
+    403,
+    /trust check failed/i,
+  )
+})

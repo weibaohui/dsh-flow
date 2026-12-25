@@ -69,6 +69,7 @@ dsh plugin --profile web add @weibaohui/dsh-flow -w
 
 | 插件版本 | 适配 dsh 版本 | 备注 |
 |---------|--------------|------|
-| 0.1.0 | 0.1.7-rc.2 | 当前版本，已在 @deepseek-ai/dsh@0.1.7-rc.2 下验证运行 |
+| 0.1.9 | 0.3.0-rc.4 | 适配 DSH 0.3 宿主鉴权契约：新宿主路由声明 `auth: 'required'` 并使用宿主传入的 owner peer；旧宿主（≤ 0.2.2）保留 `connection.requestRejection` 回退；拒绝统一返回非空 JSON，`connection` 访问/调用异常 fail-closed 403 |
+| 0.1.0 | 0.1.7-rc.2 | 首个公开版本，已在 @deepseek-ai/dsh@0.1.7-rc.2 下验证运行 |
 
 > **发版约定**：每次发布新版本时，请在上表追加一行，记录该插件版本实际验证所用的 `@deepseek-ai/dsh` 版本。`package.json` 的 `engines.dsh` 声明最低支持版本；本表记录实际验证版本，二者配合使用。
