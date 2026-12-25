@@ -358,17 +358,21 @@ function sendAuthError(res, status, error) {
 
 function resolvePermissionRejection(ctx, req, hasPeerArg, peer) {
   if (hasPeerArg) {
-    if (peer === null || typeof peer !== 'object') {
-      return { status: 403, error: 'forbidden: authenticated peer required' }
+    try {
+      if (peer === null || typeof peer !== 'object') {
+        return { status: 403, error: 'forbidden: authenticated peer required' }
+      }
+      if (peer.signal !== undefined && peer.signal !== null && peer.signal.aborted === true) {
+        return { status: 401, error: 'unauthorized: peer is no longer active' }
+      }
+      const principal = peer.principal
+      if (principal === null || typeof principal !== 'object' || principal.kind !== 'owner') {
+        return { status: 403, error: 'forbidden: owner access required' }
+      }
+      return undefined
+    } catch {
+      return { status: 403, error: 'forbidden: peer validation failed' }
     }
-    const principal = peer.principal
-    if (principal === null || typeof principal !== 'object' || principal.kind !== 'owner') {
-      return { status: 403, error: 'forbidden: owner access required' }
-    }
-    if (peer.signal !== undefined && peer.signal !== null && peer.signal.aborted === true) {
-      return { status: 401, error: 'unauthorized: peer is no longer active' }
-    }
-    return undefined
   }
   let connection
   try {
@@ -526,14 +530,35 @@ module.exports = {
               }
               subs.add(res)
               const heartbeat = setInterval(() => { try { res.write(': ping\n\n') } catch {} }, 25000)
-              req.on('close', () => {
+              let closed = false
+              let detachPeerAbort = null
+              const cleanup = () => {
+                if (closed) return
+                closed = true
                 clearInterval(heartbeat)
                 const bucket = sseBySession.get(sessionId)
                 if (bucket !== undefined) {
                   bucket.delete(res)
                   if (bucket.size === 0) sseBySession.delete(sessionId)
                 }
-              })
+                if (detachPeerAbort !== null) {
+                  const detach = detachPeerAbort
+                  detachPeerAbort = null
+                  detach()
+                }
+              }
+              // owner peer 被撤销（登出/过期/dispose）后立即结束已建立的 SSE：
+              // 宿主不会自动断开已打开的响应，撤销后的订阅必须停止收事件。
+              const admittedPeer = hostArgs.length > 0 ? hostArgs[hostArgs.length - 1] : undefined
+              const peerSignal = admittedPeer && admittedPeer.signal
+              if (peerSignal && typeof peerSignal.addEventListener === 'function') {
+                try {
+                  const onPeerAbort = () => { try { res.end() } catch {}; cleanup() }
+                  peerSignal.addEventListener('abort', onPeerAbort, { once: true })
+                  detachPeerAbort = () => { try { peerSignal.removeEventListener('abort', onPeerAbort) } catch {} }
+                } catch { detachPeerAbort = null }
+              }
+              req.on('close', cleanup)
               return
             }
 

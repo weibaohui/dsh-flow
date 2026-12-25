@@ -756,23 +756,25 @@ function makeAuthHost(options = {}) {
     }
   } else {
     connection = {
-      requestRejection: () => {
+      admit() { return options.rejection },
+      requestRejection() {
         authCalls.requestRejection += 1
-        return options.rejection
+        return this.admit()
       },
     }
   }
+  const listeners = []
   const ctx = {
     sessions: { get: (id) => (id === 's1' ? session : undefined), list: () => [session] },
     webServer: { register: (route) => { routes.push(route); return () => {} } },
-    on: () => () => {},
+    on: (name, fn) => { listeners.push({ name, fn }); return () => {} },
     effect: (fn) => fn(),
     logger: { warn: () => {} },
   }
   if (connection !== undefined) ctx.connection = connection
   host.apply(ctx)
   assert.equal(routes.length, 1)
-  return { route: routes[0], ctx, getAuthCalls: () => ({ ...authCalls }) }
+  return { route: routes[0], ctx, session, listeners, getAuthCalls: () => ({ ...authCalls }) }
 }
 
 const ownerPeer = () => ({ principal: { kind: 'owner' }, signal: new AbortController().signal })
@@ -812,6 +814,8 @@ test('鉴权契约：新宿主缺失/非 owner/已中止 peer 返回非空 JSON 
     { peer: {}, status: 403, pattern: /owner/i },
     { peer: { principal: { kind: 'user' } }, status: 403, pattern: /owner/i },
     { peer: { principal: { kind: 'owner' }, signal: AbortSignal.abort() }, status: 401, pattern: /unauthorized/i },
+    { peer: { principal: { kind: 'user' }, signal: AbortSignal.abort() }, status: 401, pattern: /unauthorized/i },
+    { peer: { get principal() { throw new Error('peer getter exploded') } }, status: 403, pattern: /forbidden/i },
   ]
   for (const item of cases) {
     const res = mockRes()
@@ -898,4 +902,36 @@ test('鉴权契约：旧宿主 connection 缺失/无鉴权 API 放行，仅 admi
     403,
     /trust check failed/i,
   )
+})
+
+test('鉴权契约：旧宿主非法 requestRejection 状态码一律回落 403 非空 JSON', async () => {
+  for (const status of [200, 399, 600, 999, '401', NaN]) {
+    const env = makeAuthHost({ rejection: status })
+    const res = mockRes()
+    await env.route.handler({ method: 'GET', url: '/dsh-flow/api/flow?session=s1', headers: {}, on: () => {} }, res)
+    assertJsonAuthError(res, 403, /forbidden/i)
+    assert.deepEqual(env.getAuthCalls(), { requestRejection: 1, admit: 0 })
+  }
+})
+
+test('鉴权契约：新宿主 owner peer 中止后结束 SSE 并移除订阅', async () => {
+  const env = makeAuthHost({ mode: 'new' })
+  const ac = new AbortController()
+  const peer = { principal: { kind: 'owner' }, signal: ac.signal }
+  const req = new EventEmitter()
+  req.method = 'GET'
+  req.url = '/dsh-flow/api/stream?session=s1&after=0'
+  req.headers = {}
+  const res = mockRes()
+  await env.route.handler(req, res, peer)
+  assert.equal(res.status, 200)
+  assert.match(res.body, /id: 0\ndata:/)
+  assert.equal(res.ended, undefined)
+  ac.abort()
+  assert.equal(res.ended, true, 'peer 撤销后应结束 SSE 响应')
+  const before = res.body.length
+  const sub = env.listeners.find((l) => l.name === 'session/event')
+  assert.ok(sub)
+  sub.fn(env.session, ev(9, 'user/message', { content: [{ type: 'text', text: 'after-logout' }], source: { kind: 'user' } }))
+  assert.equal(res.body.length, before, '撤销后的订阅不应再收到事件')
 })
