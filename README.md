@@ -29,7 +29,7 @@
 - **自动跟随**：停留在底部时新节点自动滚入视野；往上翻则不打扰，浮出「↓ 回到底部」pill 并累计新节点数
 - **类型筛选**：用户 / 上下文 / 助手 / 工具 / 待办 / 事件 六桶 chip 过滤，与顺序正交
 - **断线续传**：SSE 帧带 `id: <seq>`，EventSource 自动重连时经 `Last-Event-ID` 续传，先回补再直播，同 seq 客户端去重，不丢不重
-- **只读安全**：全程只读会话日志（`ctx.sessions`），不写任何事件；API 走 `connection` 服务的 Host/Origin + 浏览器认证栅栏
+- **只读安全**：全程只读会话日志（`ctx.sessions`），不写任何事件；API 在 DSH 0.3+ 由宿主 webServer 声明 `auth: 'required'` 完成 Host/Origin + 浏览器认证并传入 owner peer，旧宿主（≤ 0.2.2）回退 `connection.requestRejection`
 
 ## 安装
 

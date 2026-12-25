@@ -386,7 +386,7 @@ function resolvePermissionRejection(ctx, req, hasPeerArg, peer) {
     // 宿主的 Cordis service 方法依赖 this（requestRejection 内部会调用 this.admit）。
     if (typeof connection.requestRejection === 'function') {
       const rejection = connection.requestRejection(req)
-      if (rejection === undefined || rejection === null) return undefined
+      if (rejection === undefined) return undefined
       const status = normalizeAuthStatus(rejection)
       return { status, error: authErrorMessage(status) }
     }
@@ -550,7 +550,8 @@ module.exports = {
               // owner peer 被撤销（登出/过期/dispose）后立即结束已建立的 SSE：
               // 宿主不会自动断开已打开的响应，撤销后的订阅必须停止收事件。
               const admittedPeer = hostArgs.length > 0 ? hostArgs[hostArgs.length - 1] : undefined
-              const peerSignal = admittedPeer && admittedPeer.signal
+              let peerSignal
+              try { peerSignal = admittedPeer && admittedPeer.signal } catch { peerSignal = undefined }
               if (peerSignal && typeof peerSignal.addEventListener === 'function') {
                 try {
                   const onPeerAbort = () => { try { res.end() } catch {}; cleanup() }

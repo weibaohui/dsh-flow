@@ -905,7 +905,7 @@ test('鉴权契约：旧宿主 connection 缺失/无鉴权 API 放行，仅 admi
 })
 
 test('鉴权契约：旧宿主非法 requestRejection 状态码一律回落 403 非空 JSON', async () => {
-  for (const status of [200, 399, 600, 999, '401', NaN]) {
+  for (const status of [200, 302, 399, 600, 999, '401', NaN, null, true, false, 0]) {
     const env = makeAuthHost({ rejection: status })
     const res = mockRes()
     await env.route.handler({ method: 'GET', url: '/dsh-flow/api/flow?session=s1', headers: {}, on: () => {} }, res)
